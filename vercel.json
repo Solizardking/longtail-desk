@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "",
+  "outputDirectory": "web",
+  "cleanUrls": false,
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 60,
+      "includeFiles": "{server.py,longtail/**,web/**,data/*.jsonl,data/graveyard_latest.json,percolator_refs.example.json}"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index?__route=/api/$1" }
+  ],
+  "headers": [
+    { "source": "/api/(.*)", "headers": [{ "key": "cache-control", "value": "no-store" }] }
+  ]
+}

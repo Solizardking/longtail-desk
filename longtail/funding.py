@@ -19,10 +19,10 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import cg, core
+from . import cg, core, storage
 
 PHOENIX_API = os.environ.get("PHOENIX_API", "https://perp-api.phoenix.trade")
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+DATA_DIR = storage.DATA_DIR
 SNAP_FILE = DATA_DIR / "funding_snapshots.jsonl"
 SNAP_MIN_SPACING_S = int(os.environ.get("FUNDING_SNAPSHOT_MIN_SPACING_S", 600))
 DEFAULT_THRESHOLD_APR = float(os.environ.get("FUNDING_SPREAD_ALERT_APR", 10))
@@ -107,15 +107,12 @@ def _oi_weighted(rows):
 # --- persisted snapshots ----------------------------------------------------
 
 def _last_snapshot_ts():
-    if not SNAP_FILE.exists():
-        return 0
     last = 0
-    with SNAP_FILE.open() as f:
-        for line in f:
-            try:
-                last = max(last, json.loads(line)["ts"])
-            except Exception:
-                pass
+    for line in storage.iter_lines(SNAP_FILE.name):
+        try:
+            last = max(last, json.loads(line)["ts"])
+        except Exception:
+            pass
     return last
 
 
@@ -124,40 +121,41 @@ def record_snapshot(assets=("SOL", "BTC", "ETH"), force=False):
     now = int(time.time())
     if not force and now - _last_snapshot_ts() < SNAP_MIN_SPACING_S:
         return {"recorded": False, "reason": f"last snapshot < {SNAP_MIN_SPACING_S}s ago"}
-    DATA_DIR.mkdir(exist_ok=True)
+    if storage.write_dir() is None:
+        return {"recorded": False, "reason": "no writable data dir"}
     feed = core.solana_perps_feed()
     fund = (feed.get("funding") or {}).get("funding", {})
-    n = 0
-    with SNAP_FILE.open("a") as f:
-        for a in assets:
-            rows = cex_rows(a)
-            rec = {"ts": now, "asset": a,
-                   "cex": [{"venue": r["venue"], "apr_pct": r["apr_pct"], "interval_h": r["interval_h"],
-                            "interval_assumed": True, "oi_usd": r["open_interest_usd"]} for r in rows],
-                   "cex_oi_weighted_apr_pct": _oi_weighted(rows),
-                   "phoenix_live_apr_pct": None, "source": "CoinGecko API /derivatives; perps.lean.trading funding"}
-            ph = (fund.get(a) or {}).get("phoenix") or {}
-            if ph.get("longFundingRatePerHourPercent") is not None:
-                rec["phoenix_live_apr_pct"] = ph["longFundingRatePerHourPercent"] * 24 * 365
-            f.write(json.dumps(rec) + "\n")
-            n += 1
-    return {"recorded": True, "ts": now, "assets": n, "file": str(SNAP_FILE.name)}
+    n, written = 0, None
+    for a in assets:
+        rows = cex_rows(a)
+        rec = {"ts": now, "asset": a,
+               "cex": [{"venue": r["venue"], "apr_pct": r["apr_pct"], "interval_h": r["interval_h"],
+                        "interval_assumed": True, "oi_usd": r["open_interest_usd"]} for r in rows],
+               "cex_oi_weighted_apr_pct": _oi_weighted(rows),
+               "phoenix_live_apr_pct": None, "source": "CoinGecko API /derivatives; perps.lean.trading funding"}
+        ph = (fund.get(a) or {}).get("phoenix") or {}
+        if ph.get("longFundingRatePerHourPercent") is not None:
+            rec["phoenix_live_apr_pct"] = ph["longFundingRatePerHourPercent"] * 24 * 365
+        written = storage.append_line(SNAP_FILE.name, json.dumps(rec)) or written
+        n += 1
+    if written is None:
+        return {"recorded": False, "reason": "snapshot write failed (read-only filesystem)"}
+    return {"recorded": True, "ts": now, "assets": n, "file": SNAP_FILE.name,
+            "ephemeral": written.parent != DATA_DIR}
 
 
 def load_snapshots(asset, hours=48):
-    if not SNAP_FILE.exists():
-        return []
     cutoff = time.time() - hours * 3600
     out = []
-    with SNAP_FILE.open() as f:
-        for line in f:
-            try:
-                r = json.loads(line)
-            except Exception:
-                continue
-            if r.get("asset") == asset and r.get("ts", 0) >= cutoff:
-                out.append({"t": r["ts"], "cex_oi_weighted_apr_pct": r.get("cex_oi_weighted_apr_pct"),
-                            "phoenix_live_apr_pct": r.get("phoenix_live_apr_pct"), "n_cex": len(r.get("cex", []))})
+    for line in storage.iter_lines(SNAP_FILE.name):
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        if r.get("asset") == asset and r.get("ts", 0) >= cutoff:
+            out.append({"t": r["ts"], "cex_oi_weighted_apr_pct": r.get("cex_oi_weighted_apr_pct"),
+                        "phoenix_live_apr_pct": r.get("phoenix_live_apr_pct"), "n_cex": len(r.get("cex", []))})
+    out.sort(key=lambda x: x["t"])
     return out
 
 

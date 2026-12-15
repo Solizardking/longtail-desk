@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+data/*.log
+percolator_refs.json
+submission-*.md
+node_modules/
+.vercel/

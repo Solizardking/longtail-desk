@@ -37,7 +37,17 @@ nohup python3 graveyard_snapshot.py --every 3600 > data/graveyard_snapshot.log 2
 claude mcp add longtail -- python3 "$(pwd)/mcp_server.py"
 ```
 
-Docker / Fly.io: see [DEPLOY.md](DEPLOY.md).
+Docker / Fly.io / Vercel: see [DEPLOY.md](DEPLOY.md).
+
+### Vercel
+
+The repo deploys to Vercel as-is: `api/index.py` is a Python serverless function that reuses `server.dispatch` (the same routing as the local server), `vercel.json` rewrites `/api/*` to it and serves `web/` as static files (`/`, `/graveyard.html`).
+
+1. Import `Solizardking/longtail-desk` in Vercel (framework preset: Other; no build command needed).
+2. Add the project env var `COINGECKO_API_KEY` (Production + Preview). It never goes in the repo.
+3. Deploy.
+
+On Vercel the snapshot loops do not run and the filesystem is read-only except `/tmp`: `/api/graveyard` serves the committed `data/graveyard_latest.json` (add `?fresh=1` to recompute live, 9–30 s), history reads the committed `data/*.jsonl` plus anything in `/tmp`, and snapshot writes go to `/tmp`, which does not persist. Optional cron endpoint: `/api/cron/snapshot` (needs `CRON_SECRET`), see DEPLOY.md.
 
 ### Environment variables
 
@@ -53,10 +63,12 @@ Docker / Fly.io: see [DEPLOY.md](DEPLOY.md).
 | `SOLANA_DEVNET_RPC` | `https://api.devnet.solana.com` | Devnet RPC for Percolator decoding |
 | `GRAVEYARD_MIN_RESERVE_USD` / `GRAVEYARD_MIN_VOL_USD` | `10000` / `1000` | Graveyard "alive" thresholds |
 | `GRAVEYARD_TTL` / `GRAVEYARD_SNAPSHOT_MIN_SPACING_S` | `600` / `600` | Graveyard cache and snapshot spacing |
+| `CRON_SECRET` | (unset = cron endpoint off) | Bearer secret for `/api/cron/snapshot` (Vercel Cron sends it automatically) |
+| `LONGTAIL_TMP_DIR` | `/tmp/longtail-data` | Fallback write dir when `data/` is read-only (always used on Vercel) |
 
 ### HTTP API
 
-`/api/board`, `/api/funding-history?assets=SOL,BTC,ETH&hours=48&threshold=10`, `/api/percolator` (`?risk=0` skips risk checks), `/api/percolator/raw`, `/api/mainnet-reference?symbol=&name=&mint=`, `/api/oracle-risk?pool=&oi=`, `/api/scout`, `/api/graveyard?min_reserve=10000&min_volume=1000`, `/api/graveyard/history`. Every JSON response carries `"attribution": "Data by CoinGecko API"`.
+`/api/board`, `/api/funding-history?assets=SOL,BTC,ETH&hours=48&threshold=10`, `/api/percolator` (`?risk=0` skips risk checks), `/api/percolator/raw`, `/api/mainnet-reference?symbol=&name=&mint=`, `/api/oracle-risk?pool=&oi=`, `/api/scout`, `/api/graveyard?min_reserve=10000&min_volume=1000` (serves the last saved run when the thresholds match; `&fresh=1` recomputes live), `/api/graveyard/history`, `/api/cron/snapshot` (needs `Authorization: Bearer $CRON_SECRET`). Every JSON response carries `"attribution": "Data by CoinGecko API"`.
 
 ## Architecture
 
@@ -165,7 +177,7 @@ Everything in this repo. It reads the existing public perps.lean.trading feed; t
 
 ## Key hygiene
 
-- The key lives only in `.env` locally (chmod 600, gitignored) or in the host's secret store (`fly secrets set COINGECKO_API_KEY=...`). `.env.example` holds a placeholder.
+- The key lives only in `.env` locally (chmod 600, gitignored) or in the host's secret store (`fly secrets set COINGECKO_API_KEY=...`, or a Vercel project env var). `.vercelignore` keeps `.env` out of Vercel uploads. `.env.example` holds a placeholder.
 - It is read from `COINGECKO_API_KEY` server-side and sent only in the `x-cg-pro-api-key` header, never in a URL, log line, error message or response.
 - The browser only calls same-origin `/api/*`; it never talks to CoinGecko.
 - Error responses carry the exception type and a short message only, never env or headers.

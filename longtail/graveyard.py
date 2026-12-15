@@ -34,9 +34,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import cg
+from . import cg, storage
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+DATA_DIR = storage.DATA_DIR
 SNAP_FILE = DATA_DIR / "graveyard_snapshots.jsonl"
 LATEST_FILE = DATA_DIR / "graveyard_latest.json"
 
@@ -304,14 +304,13 @@ def decay_curve(rows, states, n=OHLCV_SAMPLE):
 def _registry():
     """Tokens this server has seen at launch (from earlier snapshots)."""
     reg = {}
-    if SNAP_FILE.exists():
-        for line in SNAP_FILE.read_text().splitlines():
-            try:
-                s = json.loads(line)
-            except ValueError:
-                continue
-            for r in s.get("newborns") or []:
-                reg.setdefault(r["mint"], r)
+    for line in storage.iter_lines(SNAP_FILE.name):
+        try:
+            s = json.loads(line)
+        except ValueError:
+            continue
+        for r in s.get("newborns") or []:
+            reg.setdefault(r["mint"], r)
     return reg
 
 
@@ -406,23 +405,19 @@ def survival(persist=True, use_cache=True, min_reserve_usd=None, min_volume_usd=
         ],
     }
     if persist:
-        DATA_DIR.mkdir(exist_ok=True)
-        LATEST_FILE.write_text(json.dumps(out, indent=1, default=str))
+        storage.write_text(LATEST_FILE.name, json.dumps(out, indent=1, default=str))  # skipped if read-only
         record_snapshot(out)
     _RESULT[th] = (time.time(), out)
     return out
 
 
 def _last_snapshot_ts():
-    if not SNAP_FILE.exists():
-        return 0
     last = 0
-    with SNAP_FILE.open() as f:
-        for line in f:
-            try:
-                last = json.loads(line).get("t", last)
-            except ValueError:
-                pass
+    for line in storage.iter_lines(SNAP_FILE.name):
+        try:
+            last = max(last, json.loads(line).get("t", 0))
+        except (ValueError, AttributeError):
+            pass
     return last
 
 
@@ -442,21 +437,41 @@ def record_snapshot(result=None, force=False):
             "newborns": [{k: r[k] for k in ("mint", "launchpad", "launched_at", "launch_pool", "symbol")}
                          for lp in result["launchpads"] for r in lp["newest_launches"]],
             "api_calls": result["api"]["calls"]}
-    DATA_DIR.mkdir(exist_ok=True)
-    with SNAP_FILE.open("a") as f:
-        f.write(json.dumps(snap, default=str) + "\n")
-    return {"ok": True, "file": SNAP_FILE.name, "newborns_registered": len(snap["newborns"])}
+    written = storage.append_line(SNAP_FILE.name, json.dumps(snap, default=str))
+    if written is None:
+        return {"ok": False, "skipped": "no writable data dir", "file": SNAP_FILE.name}
+    return {"ok": True, "file": SNAP_FILE.name, "newborns_registered": len(snap["newborns"]),
+            "ephemeral": written.parent != DATA_DIR}
 
 
 def history():
     """Per-launchpad alive % over time from the snapshot file."""
     out = {}
-    if SNAP_FILE.exists():
-        for line in SNAP_FILE.read_text().splitlines():
-            try:
-                s = json.loads(line)
-            except ValueError:
-                continue
-            for k, v in (s.get("launchpads") or {}).items():
-                out.setdefault(k, []).append({"t": s["t"], "alive_7d_pct": v.get("alive_7d_pct"), "alive_30d_pct": v.get("alive_30d_pct")})
+    for line in storage.iter_lines(SNAP_FILE.name):
+        try:
+            s = json.loads(line)
+        except ValueError:
+            continue
+        for k, v in (s.get("launchpads") or {}).items():
+            out.setdefault(k, []).append({"t": s["t"], "alive_7d_pct": v.get("alive_7d_pct"), "alive_30d_pct": v.get("alive_30d_pct")})
+    for pts in out.values():
+        pts.sort(key=lambda x: x["t"])
     return out
+
+
+def latest(min_reserve_usd=None, min_volume_usd=None):
+    """The last saved run (data/graveyard_latest.json, or a newer /tmp copy) if it
+    matches the requested alive definition; None otherwise (caller computes live)."""
+    th = (MIN_RESERVE if min_reserve_usd in (None, "") else float(min_reserve_usd),
+          MIN_VOL if min_volume_usd in (None, "") else float(min_volume_usd))
+    p = storage.newest(LATEST_FILE.name)
+    if p is None:
+        return None
+    try:
+        out = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    d = out.get("definition") or {}
+    if (d.get("min_reserve_usd"), d.get("min_volume_24h_usd")) != th:
+        return None
+    return {**out, "served_from": "snapshot file (add ?fresh=1 to recompute live)"}
