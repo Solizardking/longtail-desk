@@ -1,0 +1,14 @@
+# secrets
+.env
+.env.*
+!.env.example
+percolator_refs.json
+
+# runtime
+data/*.log
+__pycache__/
+*.pyc
+node_modules/
+
+# local form drafts (not part of the repo)
+submission-*.md

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Long Tail Desk · Perps Desk</title>
+<style>
+body{font:14px/1.45 ui-monospace,Menlo,monospace;background:#0b0d10;color:#e6e6e6;margin:0;padding:20px;max-width:1100px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:24px 0 8px;color:#9fe870}
+table{border-collapse:collapse;width:100%}td,th{padding:4px 8px;border-bottom:1px solid #222;text-align:right}td:first-child,th:first-child{text-align:left}
+.sol{color:#c58cff}.neg{color:#ff7a7a}.pos{color:#7ee787}.muted{color:#888}.flag{color:#ffb454}.alert{color:#ff7a7a;font-weight:bold}.box{border:1px solid #2a2f36;padding:8px 10px;margin:8px 0}
+svg{background:#111;display:block;margin:4px 0}
+input{background:#111;border:1px solid #333;color:#eee;padding:6px;width:420px}button{padding:6px 10px}
+footer{margin-top:28px;color:#888}a{color:#8ab4ff}
+</style></head><body>
+<h1>Long Tail Desk <span class="muted">· Perps Desk</span></h1>
+<div class="muted">Solana onchain perps vs CEX funding &amp; basis, and oracle risk for long-tail perps. Read-only. Not financial advice.</div>
+<div><a href="/graveyard.html">→ Launchpad Graveyard</a> <span class="muted">(Solana launchpad survival at 7d / 30d)</span></div>
+<div id="board"></div>
+<h2>Phoenix 48h funding vs CEX (annualised) · spread alerts</h2>
+<div>Alert when |Phoenix APR − CEX APR| &gt; <input id="th" value="10" style="width:60px">% APR <button onclick="fh()">Update</button></div>
+<div id="fh" class="muted">loading…</div>
+<h2>Percolator markets → mainnet reference pool (devnet market)</h2>
+<div id="perc" class="muted">loading…</div>
+<h2>Oracle risk for a Solana pool</h2>
+<input id="pool" placeholder="Solana pool address"> <input id="oi" placeholder="open interest USD (optional)" style="width:200px">
+<button onclick="risk()">Check</button>
+<pre id="risk" class="muted"></pre>
+<h2>Long-tail scout (trending Solana pools)</h2><div id="scout"></div>
+<footer>* = funding interval assumed · Phoenix funding history: perp-api.phoenix.trade · Percolator devnet accounts: Solana devnet RPC<br>Data by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a> · Solana perps feed: perps.lean.trading (Imperial · Phoenix · Sunrise · Percolator)</footer>
+<script>
+const f=(x,d=2)=>x==null?'–':Number(x).toLocaleString(undefined,{maximumFractionDigits:d});
+const esc=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const cls=x=>x==null?'':x<0?'neg':'pos';
+async function board(){
+  const b=await (await fetch('/api/board')).json(); let h='';
+  for(const [a,v] of Object.entries(b.assets)){
+    h+=`<h2>${a} · spot $${f(v.spot_usd)}${v.spot_onchain_usd?` · onchain $${f(v.spot_onchain_usd)}`:''}</h2><table><tr><th>venue</th><th>perp</th><th>funding APR %</th><th>basis bps</th><th>OI $</th><th>interval</th></tr>`;
+    for(const r of v.venues) h+=`<tr class="${r.chain==='solana'?'sol':''}"><td>${r.venue}</td><td>${f(r.price,4)}</td><td class="${cls(r.funding_apr_pct)}">${f(r.funding_apr_pct)}</td><td class="${cls(r.basis_bps)}">${f(r.basis_bps,1)}</td><td>${f(r.open_interest_usd,0)}</td><td>${r.interval_h}h${r.interval_assumed?'*':''}</td></tr>`;
+    h+='</table>';
+    if(v.best_carry) h+=`<div>Best gross carry: long <b>${v.best_carry.long}</b> / short <b>${v.best_carry.short}</b> = <b>${f(v.best_carry.gross_spread_apr_pct)}% APR</b><div class="flag">${v.best_carry.risks.join(' · ')}</div></div>`;
+  }
+  document.getElementById('board').innerHTML=h+'<div class="muted">* funding interval assumed</div>';
+}
+async function scout(){
+  const s=await (await fetch('/api/scout')).json();
+  let h='<table><tr><th>pool</th><th>reserve $</th><th>vol 24h $</th><th>1h %</th><th>$ to move 10%</th><th></th></tr>';
+  for(const p of s.pools) h+=`<tr><td><a href="#" onclick="document.getElementById('pool').value='${p.pool}';risk();return false">${p.name}</a></td><td>${f(p.reserve_usd,0)}</td><td>${f(p.volume_24h_usd,0)}</td><td class="${cls(p.change_1h_pct)}">${f(p.change_1h_pct,1)}</td><td>${f(p.capital_to_move_10pct_usd,0)}</td><td>${p.listable?'listable':'<span class=flag>too thin</span>'}</td></tr>`;
+  document.getElementById('scout').innerHTML=h+'</table>';
+}
+async function risk(){
+  const p=document.getElementById('pool').value.trim(), oi=document.getElementById('oi').value.trim(); if(!p) return;
+  document.getElementById('risk').textContent='…';
+  const r=await (await fetch(`/api/oracle-risk?pool=${encodeURIComponent(p)}${oi?`&oi=${oi}`:''}`)).json();
+  document.getElementById('risk').textContent=JSON.stringify(r,null,2);
+}
+function spark(pts,w=520,h=60){
+  if(!pts||!pts.length) return '';
+  const ys=pts.map(p=>p.apr_pct), lo=Math.min(0,...ys), hi=Math.max(...ys), t0=pts[0].t, t1=pts[pts.length-1].t||t0+1;
+  const X=t=>(t-t0)/(t1-t0||1)*(w-8)+4, Y=v=>h-4-(v-lo)/((hi-lo)||1)*(h-8);
+  const d=pts.map((p,i)=>(i?'L':'M')+X(p.t).toFixed(1)+','+Y(p.apr_pct).toFixed(1)).join('');
+  return `<svg width="${w}" height="${h}"><line x1="0" x2="${w}" y1="${Y(0)}" y2="${Y(0)}" stroke="#333"/><path d="${d}" fill="none" stroke="#c58cff" stroke-width="1.5"/><text x="4" y="12" fill="#888" font-size="10">${f(hi)}%</text><text x="4" y="${h-2}" fill="#888" font-size="10">${f(lo)}%</text></svg>`;
+}
+async function fh(){
+  const th=document.getElementById('th').value||10;
+  const r=await (await fetch(`/api/funding-history?threshold=${encodeURIComponent(th)}`)).json(); let h='';
+  if(r.error){document.getElementById('fh').textContent=r.error+': '+r.detail;return;}
+  for(const [a,v] of Object.entries(r.assets)){
+    const st=v.phoenix.stats||{}, ag=v.cex_vs_phoenix, sm=r.alert_summary[a];
+    h+=`<div class="box"><b>${a}</b> · Phoenix (Solana) ${v.phoenix.interval_s/3600}h settlement (from Phoenix API): latest <b>${f(st.latest_apr_pct)}%</b> APR, 48h mean ${f(st.mean_apr_pct)}%, range ${f(st.min_apr_pct)} to ${f(st.max_apr_pct)}% over ${st.n} hourly points`+spark(v.phoenix.points);
+    if(ag) h+=`<div class="${ag.alert?'alert':''}">CEX OI-weighted ${f(ag.cex_oi_weighted_apr_pct)}%* → spread ${f(ag.spread_latest_apr_pct)}% APR (48h-mean spread ${f(ag.spread_48h_mean_apr_pct)}%) ${ag.alert?'⚠ over threshold':''}</div>`;
+    h+=`<div class="muted">${sm.venues_over_threshold} of ${sm.venues_checked} CEX perps (&gt;$10M OI) over threshold · CEX snapshots persisted here in last 48h: ${v.cex_snapshots.length}</div>`;
+    h+='<table><tr><th>CEX venue (CoinGecko)</th><th>funding APR %</th><th>interval</th><th>OI $</th><th>spread vs Phoenix latest</th><th>vs 48h mean</th></tr>';
+    for(const c of v.cex.slice(0,10)) h+=`<tr><td>${c.venue}</td><td class="${cls(c.apr_pct)}">${f(c.apr_pct)}</td><td>${c.interval_h}h${c.interval_assumed?'*':''}</td><td>${f(c.open_interest_usd,0)}</td><td class="${c.alert?'alert':''}">${f(c.spread_vs_phoenix_latest_apr_pct)}</td><td>${f(c.spread_vs_phoenix_48h_mean_apr_pct)}</td></tr>`;
+    h+=`</table><div class="muted">top 10 of ${v.cex.length} by OI</div></div>`;
+  }
+  h+='<div class="muted">'+r.notes.join('<br>')+'</div>';
+  document.getElementById('fh').innerHTML=h;
+}
+async function perc(){
+  const r=await (await fetch('/api/percolator')).json(); let h='';
+  if(r.error){document.getElementById('perc').textContent=r.error+': '+r.detail;return;}
+  h+=`<div class="muted">Percolator program ${r.program_id} on ${r.cluster}. Devnet oracle pools 404 on CoinGecko, so each market is mapped to a <b>${r.label}</b>. Confidence: ${Object.entries(r.confidence_levels).map(([k,v])=>k+' = '+v).join(' · ')}</div>`;
+  for(const m of r.markets){
+    const u=m.underlying||{}, mp=m.mapping||{}, rp=mp.reference_pool, ps=m.devnet_pool_state;
+    h+=`<div class="box"><b>${u.symbol||'unknown'}</b> perp · slab ${m.slab} · oracle: ${m.oracle_kind} · max lev ${m.max_leverage}x · OI ${f(m.open_interest_raw,0)} raw collateral units`;
+    h+=`<div>underlying: ${u.symbol||'?'} ${u.name?'('+u.name+')':''} · ${u.source||''}${u.mint?' · devnet mint '+u.mint:''}</div>`;
+    h+=`<div>devnet pool: ${m.devnet_pool||'none (admin-set price)'}${ps&&ps.decoded?` · reserves ${f(ps.base_reserve,0)} base / ${f(ps.quote_reserve,6)} devnet SOL`:''}${m.devnet_price_check?` · market price matches pool reserves within ${f(m.devnet_price_check.diff_pct,3)}%`:''}</div>`;
+    h+=`<div>${r.label}: ${rp?`<b>${rp.pool}</b> (${rp.name}, ${rp.dex}, reserve $${f(rp.reserve_usd,0)}) · mainnet mint ${mp.mainnet_mint}`:'<span class="flag">no confident match</span>'} · confidence <b>${mp.confidence}</b></div>`;
+    if(mp.reason) h+=`<div class="flag">${esc(mp.reason)}</div>`;
+    if(mp.candidates&&mp.candidates.length&&!rp) h+=`<div class="muted">same-symbol mainnet candidates (not used): ${mp.candidates.map(c=>`${esc(c.symbol)} "${esc(c.name)}" ${c.mint.slice(0,6)}… $${f(c.reserve_usd,0)}`).join(' · ')}</div>`;
+    if(m.reference_oracle_risk){const o=m.reference_oracle_risk; h+=`<div>oracle risk on mainnet reference: $ to move 10% = ${f(o.capital_to_move_usd['10%'],0)} · suggested max lev ${o.suggested_max_leverage}x vs market ${m.max_leverage}x · ${o.flags.join(' · ')}</div>`;}
+    if(m.notes.length) h+=`<div class="muted">${esc(m.notes.join(' · '))}</div>`;
+    h+='</div>';
+  }
+  document.getElementById('perc').innerHTML=h;
+}
+board(); fh(); perc(); scout();
+</script></body></html>

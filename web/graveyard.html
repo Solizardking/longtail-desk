@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Launchpad Graveyard · Long Tail Desk</title>
+<style>
+body{font:14px/1.45 ui-monospace,Menlo,monospace;background:#0b0d10;color:#e6e6e6;margin:0;padding:20px;max-width:1100px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:24px 0 8px;color:#9fe870}
+table{border-collapse:collapse;width:100%}td,th{padding:4px 8px;border-bottom:1px solid #222;text-align:right}td:first-child,th:first-child{text-align:left}
+.muted{color:#888}.flag{color:#ffb454}.pos{color:#7ee787}.neg{color:#ff7a7a}.box{border:1px solid #2a2f36;padding:8px 10px;margin:8px 0}
+svg{background:#111;display:block;margin:4px 0}input{background:#111;border:1px solid #333;color:#eee;padding:6px;width:90px}button{padding:6px 10px}
+nav a{margin-right:14px}a{color:#8ab4ff}footer{margin-top:28px;color:#888}
+.lg span{display:inline-block;width:10px;height:10px;margin:0 4px 0 12px;vertical-align:middle}
+</style></head><body>
+<nav><a href="/">← Perps Desk</a><b>Launchpad Graveyard</b></nav>
+<h1>Long Tail Desk <span class="muted">· Launchpad Graveyard</span></h1>
+<div class="muted">What share of Solana launchpad tokens still have real liquidity ~7 and ~30 days after launch. Token-level: reserve summed across all pools, so graduates count.</div>
+<div class="box">Alive = reserve ≥ $<input id="mr" value="10000"> and 24h volume ≥ $<input id="mv" value="1000"> <button onclick="load()">Update</button> <span id="meta" class="muted"></span></div>
+<h2>Alive % by launchpad</h2>
+<div class="lg muted"><span style="background:#9fe870"></span>~7d cohort (6–8d)<span style="background:#c58cff"></span>~30d cohort (28–32d)<span style="background:#ffb454"></span>graduated %, 7d</div>
+<div id="chart" class="muted">loading… (first run makes ~110 CoinGecko calls server-side, ~10–30s)</div>
+<div id="table"></div>
+<h2>Top survivors</h2><div id="surv"></div>
+<h2>30d decay (median price vs first daily candle, small sample)</h2><div id="decay"></div>
+<h2>Followed from launch</h2><div id="tracked" class="muted"></div>
+<h2>Data quality &amp; limitations</h2><div id="lim" class="muted"></div>
+<footer>Data by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko API</a> · pool links: GeckoTerminal · Read-only. Not financial advice.</footer>
+<script>
+const f=(x,d=0)=>x==null?'–':Number(x).toLocaleString(undefined,{maximumFractionDigits:d});
+const esc=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function chart(lps){
+  const W=1000,rowH=34,L=250,H=lps.length*rowH+30,X=v=>L+(v||0)/100*(W-L-60);
+  let s=`<svg width="100%" viewBox="0 0 ${W} ${H}">`;
+  for(const t of [0,25,50,75,100]) s+=`<line x1="${X(t)}" x2="${X(t)}" y1="0" y2="${H-20}" stroke="#222"/><text x="${X(t)}" y="${H-6}" fill="#666" font-size="11" text-anchor="middle">${t}%</text>`;
+  lps.forEach((lp,i)=>{
+    const y=i*rowH+6, c=lp.cohorts;
+    s+=`<text x="8" y="${y+16}" fill="#ddd" font-size="12">${esc(lp.name)}</text><text x="8" y="${y+28}" fill="#777" font-size="10">n=${lp.tokens_sampled} (7d ${c['7d'].sampled} · 30d ${c['30d'].sampled})</text>`;
+    const bar=(v,yy,col,lab)=> v==null?`<text x="${L+4}" y="${yy+8}" fill="#666" font-size="10">${lab}: no data</text>`:
+      `<rect x="${L}" y="${yy}" width="${Math.max(1.5,X(v)-L)}" height="8" fill="${col}"/><text x="${X(v)+6}" y="${yy+8}" fill="#bbb" font-size="10">${f(v,1)}%</text>`;
+    s+=bar(c['7d'].alive_pct,y+2,'#9fe870','7d')+bar(c['30d'].alive_pct,y+12,'#c58cff','30d')+bar(c['7d'].graduated_pct,y+22,'#ffb454','grad');
+  });
+  return s+'</svg>';
+}
+function spark(px,w=240,h=40){
+  if(!px||!px.length) return '<span class="muted">no sample</span>';
+  const ys=px.map(v=>v==null?null:Math.log10(Math.max(v,1e-4))), ok=ys.filter(v=>v!=null), lo=Math.min(...ok,0), hi=Math.max(...ok,0);
+  const X=i=>i/(px.length-1||1)*(w-8)+4, Y=v=>h-4-(v-lo)/((hi-lo)||1)*(h-8);
+  const d=ys.map((v,i)=>v==null?'':((i?'L':'M')+X(i).toFixed(1)+','+Y(v).toFixed(1))).join('');
+  return `<svg width="${w}" height="${h}" style="display:inline-block;vertical-align:middle"><line x1="0" x2="${w}" y1="${Y(0)}" y2="${Y(0)}" stroke="#333"/><path d="${d}" fill="none" stroke="#c58cff" stroke-width="1.5"/></svg>`;
+}
+async function load(){
+  const mr=document.getElementById('mr').value, mv=document.getElementById('mv').value;
+  const r=await (await fetch(`/api/graveyard?min_reserve=${encodeURIComponent(mr)}&min_volume=${encodeURIComponent(mv)}`)).json();
+  if(r.error){document.getElementById('chart').textContent=r.error+': '+r.detail;return;}
+  document.getElementById('meta').textContent=`as of ${r.generated_at} · ${r.api.calls} API calls`;
+  document.getElementById('chart').innerHTML=chart(r.launchpads);
+  let t='<table><tr><th>launchpad</th><th>launch DEX</th><th>sampled</th><th>7d alive %</th><th>30d alive %</th><th>7d graduated %</th><th>median reserve $</th></tr>';
+  for(const lp of r.launchpads){const c=lp.cohorts;
+    t+=`<tr><td>${esc(lp.name)}</td><td class="muted">${lp.launch_dexes.join(', ')}</td><td>${lp.tokens_sampled}</td><td>${f(lp.alive_7d_pct,1)} <span class="muted">(${c['7d'].alive}/${c['7d'].sampled})</span></td><td>${f(lp.alive_30d_pct,1)} <span class="muted">(${c['30d'].alive}/${c['30d'].sampled})</span>${c['30d'].warning?' <span class="flag" title="'+esc(c['30d'].warning)+'">⚠</span>':''}</td><td>${f(c['7d'].graduated_pct,1)}</td><td>${f(lp.median_reserve_usd,2)}</td></tr>`;}
+  document.getElementById('table').innerHTML=t+'</table><div class="muted">⚠ = window came back thin; hover for why.</div>';
+  const sv=r.launchpads.flatMap(lp=>lp.top_survivors.map(s=>({...s,lp:lp.name}))).sort((a,b)=>b.reserve_usd-a.reserve_usd);
+  let h='<table><tr><th>token</th><th>launchpad</th><th>cohort</th><th>reserve $</th><th>vol 24h $</th><th>graduated</th><th>pool</th></tr>';
+  for(const s of sv) h+=`<tr><td>${esc(s.symbol)} <span class="muted">${esc(s.name)}</span></td><td>${esc(s.lp)}</td><td>${s.cohort}</td><td>${f(s.reserve_usd)}</td><td>${f(s.volume_24h_usd)}</td><td>${s.graduated?'yes':'no'}</td><td><a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.pool.slice(0,6))}…</a></td></tr>`;
+  document.getElementById('surv').innerHTML=sv.length?h+'</table>':'<div class="muted">No token in the sample clears the bar.</div>';
+  let d='<table><tr><th>launchpad</th><th>pools</th><th>price index (log)</th><th>last / first</th></tr>';
+  for(const lp of r.launchpads){const k=lp.decay_30d; d+=`<tr><td>${esc(lp.name)}</td><td>${k?k.pools:0}</td><td style="text-align:left">${spark(k&&k.price_index)}</td><td>${k&&k.price_index.length?f(k.price_index[k.price_index.length-1],4)+'×':'–'}</td></tr>`;}
+  document.getElementById('decay').innerHTML=d+'</table>';
+  const tr=r.tracked_from_launch; const tk=Object.entries(tr.by_launchpad);
+  document.getElementById('tracked').innerHTML=`${tr.registered_tokens} launches registered at birth so far.`+(tk.length?'<table><tr><th>launchpad</th><th>7d alive % (n)</th><th>30d alive % (n)</th></tr>'+tk.map(([k,v])=>`<tr><td>${k}</td><td>${v['7d']?f(v['7d'].alive_pct,1)+' ('+v['7d'].sampled+')':'–'}</td><td>${v['30d']?f(v['30d'].alive_pct,1)+' ('+v['30d'].sampled+')':'–'}</td></tr>`).join('')+'</table>':' Cohorts appear here once registered launches reach 6 days old (run graveyard_snapshot.py --every 3600).');
+  document.getElementById('lim').innerHTML='<ul>'+r.limitations.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>'+`<div>Definition: ${esc(r.definition.alive)} · unit: ${esc(r.definition.unit)}</div>`;
+}
+load();
+</script></body></html>

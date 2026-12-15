@@ -1,0 +1,27 @@
+# fly.toml for Long Tail Desk. Set the key as a secret, never here:
+#   fly secrets set COINGECKO_API_KEY=...
+app = "longtail-desk"          # change if taken
+primary_region = "ewr"
+
+[build]
+
+[env]
+  PORT = "8080"
+  COINGECKO_BASE = "https://pro-api.coingecko.com/api/v3"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"   # keep the snapshot loops running
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+# Optional: persist snapshot history across deploys
+# fly volumes create longtail_data --size 1 --region ewr
+[mounts]
+  source = "longtail_data"
+  destination = "/app/data"

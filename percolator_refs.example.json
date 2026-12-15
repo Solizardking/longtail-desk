@@ -1,0 +1,6 @@
+{
+  "_comment": "Copy to percolator_refs.json to declare a mainnet mint for a devnet Percolator market. Keys: slab address, devnet mint, or SYMBOL. Only declare a mapping you know is true (e.g. you launched both tokens). Declared mappings are labelled confidence=declared in every output.",
+  "declared": {
+    "<SLAB_OR_DEVNET_MINT_OR_SYMBOL>": "<MAINNET_MINT>"
+  }
+}
